@@ -486,7 +486,7 @@ def get_user_selections():
         welcome_ascii = f.read()
 
     # Create welcome box content
-    welcome_content = f"{welcome_ascii}\n"
+    welcome_content = f"{welcome_ascii}\n" if welcome_ascii else ""
     welcome_content += "[bold green]TradingAgents: Multi-Agents LLM Financial Trading Framework - CLI[/bold green]\n\n"
     welcome_content += "[bold]Workflow Steps:[/bold]\n"
     welcome_content += "I. Analyst Team → II. Research Team → III. Trader → IV. Risk Management → V. Portfolio Management\n\n"

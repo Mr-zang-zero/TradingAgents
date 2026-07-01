@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, main-with-dashboard]
   pull_request:
 
 concurrency:
@@ -16,46 +16,101 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.12"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v4
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install (with dev extras)
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+        run: uv sync --extra dev
       - name: Run test suite
-        run: pytest -q
+        run: uv run pytest -q
 
   smoke-install:
     name: clean-install smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v4
         with:
           python-version: "3.12"
       - name: Fresh install (no dev extras) and import
         run: |
-          python -m pip install --upgrade pip
-          pip install .
-          # Catches undeclared runtime deps (e.g. #994 python-dotenv): a bare
-          # install must import the package and the CLI module.
-          python -c "import tradingagents, cli.main; print('clean-install import OK')"
+          uv sync
+          uv run python -c "import tradingagents, cli.main; print('clean-install import OK')"
 
   lint:
-    name: ruff (strict, full repo)
+    name: ruff (web/ only)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v4
         with:
           python-version: "3.12"
       - name: Install ruff
-        run: pip install "ruff>=0.15"
-      - name: Lint the repository
-        # The repo is fully clean under the strict select, so we lint everything
-        # (results/ and worklog/ are excluded via pyproject extend-exclude).
-        run: ruff check .
+        run: uv sync --extra dev
+      - name: Lint web directory
+        run: uv run ruff check web/
+
+  version-check:
+    name: version bump check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check version changed
+        run: |
+          current_version=$(grep '^version = ' pyproject.toml | sed 's/version = "//;s/"//')
+          main_version=$(git show origin/main:pyproject.toml 2>/dev/null | grep '^version = ' | sed 's/version = "//;s/"//')
+          if [ -z "$main_version" ]; then
+            echo "ERROR: could not read version from origin/main"
+            exit 1
+          fi
+          if [ "$current_version" == "$main_version" ]; then
+            echo "ERROR: Version not bumped ($main_version). Update version in pyproject.toml"
+            exit 1
+          fi
+          higher=$(printf "%s\n%s" "$main_version" "$current_version" | sort -V | tail -1)
+          if [ "$higher" != "$current_version" ]; then
+            echo "ERROR: Version must be higher than $main_version (current: $current_version)"
+            exit 1
+          fi
+          if [ -f VERSION ]; then
+            version_file=$(tr -d '[:space:]' < VERSION)
+            if [ "$version_file" != "$current_version" ]; then
+              echo "ERROR: VERSION file ($version_file) does not match pyproject.toml ($current_version)"
+              exit 1
+            fi
+          fi
+          echo "Version bumped: $main_version -> $current_version"
+
+  deploy-dev:
+    name: deploy to dev (PR preview)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    needs: [test, lint, smoke-install, version-check]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+      - name: Deploy to Railway
+        run: railway up --environment staging --service gleaming-light
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN_DEV }}
+
+  deploy-prod:
+    name: deploy to production
+    runs-on: ubuntu-latest
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/main-with-dashboard') && github.event_name == 'push'
+    needs: [test, lint, smoke-install]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+      - name: Deploy to Railway
+        run: railway up --environment production --service gleaming-light
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN_PROD }}

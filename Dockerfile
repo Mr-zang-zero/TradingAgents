@@ -1,28 +1,29 @@
-FROM python:3.12-slim AS builder
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
-
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-WORKDIR /build
-COPY . .
-RUN pip install --no-cache-dir .
-
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+WORKDIR /build
+COPY pyproject.toml README.md uv.lock VERSION ./
+COPY tradingagents/ tradingagents/
+COPY cli/ cli/
+COPY web/ web/
 
-RUN useradd --create-home appuser \
- && install -d -m 0755 -o appuser -g appuser /home/appuser/.tradingagents
-USER appuser
+RUN pip install uv && uv sync --no-dev
+
+RUN apt-get update -qq && apt-get install -y -qq curl \
+    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y -qq nodejs \
+    && cd web/frontend && npm ci && npm run build \
+    && apt-get remove -y -qq curl && apt-get autoremove -y -qq \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /home/appuser/app && cp -r /build/. /home/appuser/app
 WORKDIR /home/appuser/app
 
-COPY --from=builder --chown=appuser:appuser /build .
+EXPOSE 8000
 
-ENTRYPOINT ["tradingagents"]
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
+ENTRYPOINT ["/docker-entrypoint.sh"]
